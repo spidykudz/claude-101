@@ -6,4 +6,8 @@ RUN docker-php-ext-install pdo pdo_mysql mysqli
 # Serve from /var/www/html/public
 RUN sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf
 
+# DB_HOST, DB_PORT, DB_USER, DB_PASS and DB_NAME are supplied at runtime by
+# docker-compose.yml (from .env) and read with getenv() in config/config.php.
+# Do not set them here: credentials must not be baked into the image.
+
 WORKDIR /var/www/html

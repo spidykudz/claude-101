@@ -1,19 +1,9 @@
 version: "3.8"
 
-services:
-  mysql57:
-    image: mysql:5.7
-    container_name: medcare_mysql57
-    environment:
-      MYSQL_ROOT_PASSWORD: root
-      MYSQL_DATABASE: medcare_crm
-    ports:
-      - "3307:3306"
-    volumes:
-      - ./database/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./database/seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
-    command: --sql-mode="NO_ENGINE_SUBSTITUTION"
+# The database is hosted in the cloud; there is no local MySQL service.
+# ${...} values are read from the .env file next to this file.
 
+services:
   php56-legacy:
     build:
       context: .
@@ -22,14 +12,13 @@ services:
     ports:
       - "8056:80"
     environment:
-      DB_HOST: mysql57
-      DB_USER: root
-      DB_PASS: root
-      DB_NAME: medcare_crm
+      DB_HOST: ${DB_HOST:?DB_HOST is not set in .env}
+      DB_PORT: ${DB_PORT:?DB_PORT is not set in .env}
+      DB_USER: ${DB_USER:?DB_USER is not set in .env}
+      DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
+      DB_NAME: ${DB_NAME:?DB_NAME is not set in .env}
     volumes:
       - .:/var/www/html
-    depends_on:
-      - mysql57
 
   php83-target:
     build:
@@ -39,11 +28,11 @@ services:
     ports:
       - "8083:80"
     environment:
-      DB_HOST: mysql57
-      DB_USER: root
-      DB_PASS: root
-      DB_NAME: medcare_crm
+      DB_HOST: ${DB_HOST:?DB_HOST is not set in .env}
+      DB_PORT: ${DB_PORT:?DB_PORT is not set in .env}
+      DB_USER: ${DB_USER:?DB_USER is not set in .env}
+      DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
+      # The PHP 8.3 app uses the migrated database
+      DB_NAME: ${DB_NAME_MIGRATED:?DB_NAME_MIGRATED is not set in .env}
     volumes:
       - .:/var/www/html
-    depends_on:
-      - mysql57
