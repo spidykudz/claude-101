@@ -1,0 +1,162 @@
+# The database is hosted in the cloud; there is no local MySQL service.
+# ${...} values are read from the .env file next to this file.
+# The legacy app is always built from training/ and the migrated app from
+# migrated/. Redis, RabbitMQ and the worker are defined in this file only, so
+# run the commands from migrated/.
+#
+#   docker compose up --build                              # everything
+#   docker compose up --build php56-legacy                 # legacy app
+#   docker compose up --build php83-target php83-worker    # migrated app + worker
+#
+# .env must also define REDIS_PASSWORD, RABBITMQ_USER, RABBITMQ_PASS,
+# JWT_SECRET (at least 32 bytes) and JWT_EXP (token lifetime in seconds).
+
+name: medcare
+
+# Cache, queue and resiliency settings shared by the migrated web app and the worker.
+x-migrated-environment: &migrated-environment
+  DB_HOST: ${DB_HOST:?DB_HOST is not set in .env}
+  DB_PORT: ${DB_PORT:?DB_PORT is not set in .env}
+  DB_USER: ${DB_USER:?DB_USER is not set in .env}
+  DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
+  # config/config.php reads DB_NAME, so the migrated database is injected under that name
+  DB_NAME: ${DB_NAME_MIGRATED:?DB_NAME_MIGRATED is not set in .env}
+  # Optional: only encrypt_note_legacy() needs it.
+  LEGACY_CRYPTO_KEY: ${LEGACY_CRYPTO_KEY:-}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is not set in .env}
+  CACHE_TTL: ${CACHE_TTL:-60}
+  RABBITMQ_HOST: rabbitmq
+  RABBITMQ_PORT: "5672"
+  RABBITMQ_USER: ${RABBITMQ_USER:?RABBITMQ_USER is not set in .env}
+  RABBITMQ_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS is not set in .env}
+  # Circuit breaker and database connection limits (config/CircuitBreaker.php).
+  # Optional in .env; the defaults are below.
+  DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
+  DB_CONNECT_ATTEMPTS: ${DB_CONNECT_ATTEMPTS:-2}
+  CIRCUIT_BREAKER_ENABLED: ${CIRCUIT_BREAKER_ENABLED:-1}
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-5}
+  CIRCUIT_BREAKER_FAILURE_WINDOW: ${CIRCUIT_BREAKER_FAILURE_WINDOW:-60}
+  CIRCUIT_BREAKER_RESET_TIMEOUT: ${CIRCUIT_BREAKER_RESET_TIMEOUT:-30}
+
+services:
+  # Legacy PHP 5.6 app  -> http://localhost:8056  (DB: DB_NAME = medcare_legacy_07)
+  php56-legacy:
+    build:
+      context: ../training
+      dockerfile: docker/Dockerfile.php56
+    container_name: medcare_php56
+    # Resiliency for the legacy app is at container level only.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    ports:
+      - "8056:80"
+    environment:
+      DB_HOST: ${DB_HOST:?DB_HOST is not set in .env}
+      DB_PORT: ${DB_PORT:?DB_PORT is not set in .env}
+      DB_USER: ${DB_USER:?DB_USER is not set in .env}
+      DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
+      DB_NAME: ${DB_NAME:?DB_NAME is not set in .env}
+    volumes:
+      - ../training:/var/www/html
+
+  # Migrated PHP 8.3 app and API gateway (DB: DB_NAME_MIGRATED = medcare_php8_07)
+  #   frontend -> http://localhost:8083
+  #   API      -> http://localhost:8083/api/v1   (routes: routes/routes.php)
+  # Plain HTTP, for local use: put TLS in front before exposing it, because
+  # passwords and tokens travel in these requests.
+  php83-target:
+    build:
+      context: ../migrated
+      dockerfile: docker/Dockerfile.php83
+    container_name: medcare_php83
+    restart: unless-stopped
+    ports:
+      - "8083:80"
+    # Only the web app and API gateway sign and verify tokens (config/jwt.php), so
+    # the worker does not receive the secret.
+    environment:
+      <<: *migrated-environment
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is not set in .env}
+      JWT_EXP: ${JWT_EXP:?JWT_EXP is not set in .env}
+    volumes:
+      - ../migrated:/var/www/html
+    # The app works without the cache and the queue, so it does not wait for them to be healthy.
+    depends_on:
+      - redis
+      - rabbitmq
+
+  # Consumes RabbitMQ events and writes audit_logs rows.
+  php83-worker:
+    build:
+      context: ../migrated
+      dockerfile: docker/Dockerfile.php83
+    container_name: medcare_php83_worker
+    command: ["php", "/var/www/html/workers/queue_worker.php"]
+    restart: unless-stopped
+    # The image health check probes Apache, which the worker does not run.
+    healthcheck:
+      disable: true
+    # The Apache base image stops with SIGWINCH; the worker listens for SIGTERM.
+    stop_signal: SIGTERM
+    environment: *migrated-environment
+    volumes:
+      - ../migrated:/var/www/html
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  # Cache only: nothing is persisted to disk. Not published to the host.
+  redis:
+    image: redis:7-alpine
+    container_name: medcare_redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD is not set in .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - volatile-lru
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?REDIS_PASSWORD is not set in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # Management UI -> http://localhost:15672  (this machine only)
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    container_name: medcare_rabbitmq
+    restart: unless-stopped
+    # A fixed hostname keeps the data directory valid when the container is recreated.
+    hostname: rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?RABBITMQ_USER is not set in .env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:?RABBITMQ_PASS is not set in .env}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  rabbitmq-data:

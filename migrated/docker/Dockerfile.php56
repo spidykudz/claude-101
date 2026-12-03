@@ -1,0 +1,25 @@
+FROM php:5.6-apache
+
+# php:5.6 is built on an end-of-life Debian release whose apt repositories were
+# moved to archive.debian.org; point apt there so package installs still work.
+RUN sed -i -E 's!(deb|security)\.debian\.org!archive.debian.org!g' /etc/apt/sources.list \
+ && sed -i '/-updates/d' /etc/apt/sources.list \
+ && echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends --allow-unauthenticated libmcrypt-dev git unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Legacy extensions required by MedCare CRM v5.7.2-legacy (composer.json: ext-mysql, ext-mcrypt, ext-json)
+RUN docker-php-ext-install mysql mysqli pdo pdo_mysql mcrypt
+
+# Composer 2.2 LTS is the last line that runs on PHP 5.x (for phpunit ^5.7)
+COPY --from=composer:2.2 /usr/bin/composer /usr/local/bin/composer
+
+# Serve from /var/www/html/public
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf
+
+# DB_HOST, DB_PORT, DB_USER, DB_PASS and DB_NAME are supplied at runtime by
+# docker-compose.yml (from .env) and read with getenv() in config/config.php.
+# Do not set them here: credentials must not be baked into the image.
+
+WORKDIR /var/www/html

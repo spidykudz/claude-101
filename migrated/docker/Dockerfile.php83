@@ -1,0 +1,64 @@
+FROM php:8.3-apache
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Target PHP 8.3 extensions (composer.json: ext-pdo, ext-pdo_mysql, ext-json,
+# ext-mbstring, ext-openssl, ext-sockets). json, mbstring and openssl are built
+# into the official image; no ext-mysql / ext-mcrypt. sockets is needed by
+# php-amqplib (RabbitMQ); predis (Redis) is pure PHP. pcntl lets
+# workers/queue_worker.php shut down cleanly on SIGTERM.
+# php-amqplib, predis and firebase/php-jwt (config/jwt.php) are installed by the
+# composer step below.
+RUN docker-php-ext-install pdo pdo_mysql mysqli sockets pcntl
+
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
+
+# Dependencies are installed outside /var/www/html because docker-compose.yml
+# mounts the source folder there, which would hide vendor/.
+# The empty classes/ folder satisfies the classmap in composer.json.
+COPY composer.json /opt/medcare-deps/composer.json
+RUN mkdir -p /opt/medcare-deps/classes \
+ && COMPOSER_ALLOW_SUPERUSER=1 composer install --working-dir=/opt/medcare-deps \
+      --no-dev --no-interaction --no-progress --prefer-dist \
+ && test -f /opt/medcare-deps/vendor/firebase/php-jwt/src/JWT.php
+ENV MEDCARE_VENDOR_DIR=/opt/medcare-deps/vendor
+
+# Circuit breaker state (config/CircuitBreaker.php). Kept outside the mounted
+# source folder; world-writable with the sticky bit, so that Apache (www-data)
+# and root CLI processes can each create their own subdirectory.
+RUN mkdir -p /var/lib/medcare-circuit && chmod 1777 /var/lib/medcare-circuit
+ENV CIRCUIT_BREAKER_STATE_DIR=/var/lib/medcare-circuit
+
+# Serve from /var/www/html/public
+RUN sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf
+
+# API gateway: all requests go through public/gateway.php (routes/routes.php).
+COPY docker/apache-gateway.conf /etc/apache2/conf-available/medcare-gateway.conf
+RUN a2enmod rewrite && a2enconf medcare-gateway
+
+# DB_*, REDIS_*, RABBITMQ_* and JWT_* (JWT_SECRET, JWT_EXP in seconds) settings
+# are supplied at runtime by docker-compose.yml (from .env) and read with
+# getenv() in config/.
+# Do not set them here: credentials must not be baked into the image.
+
+WORKDIR /var/www/html
+
+# Application code, for running the image without the source volume.
+# .env, logs and database/ credentials are excluded by listing folders explicitly.
+COPY composer.json ./
+COPY classes/ classes/
+COPY config/ config/
+COPY includes/ includes/
+COPY public/ public/
+COPY routes/ routes/
+COPY workers/ workers/
+COPY database/ConnectionFactory.php database/schema_php8_tables.sql database/seed_php8_tables.sql database/
+
+# Liveness only, through the gateway (api_health in routes/api.php).
+# docker-compose.yml disables this check for php83-worker.
+HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
+  CMD curl -fsS -o /dev/null http://127.0.0.1/api/v1/health || exit 1
+
+CMD ["apache2-foreground"]

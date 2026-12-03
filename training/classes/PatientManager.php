@@ -6,8 +6,8 @@
  *  - PHP 4-style constructor (PatientManager() instead of __construct()) -> removed in PHP 8.0
  *  - Undeclared dynamic property ($this->last_query) -> deprecated in PHP 8.2
  *  - Removed each() loop -> removed in PHP 8.0
- *  - Ticket MED-101 BUG 1: Multi-tenant data isolation leak when keyword search is used
- *  - Ticket MED-101 BUG 2: Loose comparison ($status == 0) behaves differently in PHP 8.0
+ *  - Ticket MED-101 BUG 1 (fixed): Multi-tenant data isolation leak when keyword search is used
+ *  - Ticket MED-101 BUG 2 (fixed): Loose comparison ($status == 0) behaves differently in PHP 8.0
  *    (In PHP 5.6, 'pending' == 0 evaluates to TRUE; in PHP 8.0 it evaluates to FALSE!)
  */
 
@@ -24,9 +24,9 @@ class PatientManager {
 
     /**
      * Search patients by keyword and optional status filter.
-     * BUG (MED-101): Operator precedence error in WHERE clause leaks patients from other tenants!
-     *   "WHERE tenant_id = 1 AND first_name LIKE '%Chua%' OR last_name LIKE '%Chua%'"
-     *   returns rows where last_name matches REGARDLESS of tenant_id!
+     * MED-101: The keyword OR conditions must stay inside parentheses so that
+     *   "tenant_id = ..." applies to every one of them. Without the parentheses,
+     *   rows from other tenants are returned.
      */
     function searchPatients($keyword = '', $status = '') {
         $sql = "SELECT id, tenant_id, mrn, first_name, last_name, dob, gender, phone, email, insurance_provider, status "
@@ -34,15 +34,15 @@ class PatientManager {
 
         if ($keyword != '') {
             $safe = db_escape($keyword);
-            // INTENTIONAL BUG: Missing parentheses around OR conditions -> cross-tenant leak!
-            $sql .= " AND first_name LIKE '%" . $safe . "%' OR last_name LIKE '%" . $safe . "%' OR mrn = '" . $safe . "'";
+            // MED-101: Parentheses keep the OR conditions within the tenant filter.
+            $sql .= " AND (first_name LIKE '%" . $safe . "%' OR last_name LIKE '%" . $safe . "%' OR mrn = '" . $safe . "')";
         }
 
-        // INTENTIONAL PHP 8.0 COMPARISON TRAP:
-        // Legacy callers sometimes pass '0' or '' meaning "all statuses", or pass 'pending'/'active'.
-        // In PHP 5.6: ('pending' == 0) is TRUE, so filtering by status='pending' was accidentally skipped!
-        // In PHP 8.0: ('pending' == 0) is FALSE, changing runtime behaviour!
-        if ($status != '' && $status != 0) {
+        // MED-101: '' and '0' (legacy bookmarks) mean "all statuses"; a missing value does too.
+        // Compare as strings: a loose comparison with the number 0 differs between PHP versions
+        // (in PHP 5.6 'pending' == 0 is TRUE, which skipped the filter; in PHP 8.0 it is FALSE).
+        // The (string) cast turns null into '' and the number 0 into '0'.
+        if ((string)$status !== '' && (string)$status !== '0') {
             $sql .= " AND status = '" . db_escape($status) . "'";
         }
 

@@ -1,14 +1,31 @@
-version: "3.8"
-
 # The database is hosted in the cloud; there is no local MySQL service.
 # ${...} values are read from the .env file next to this file.
+# The legacy app is always built from training/ and the migrated app from
+# migrated/. Redis, RabbitMQ and the worker are defined in
+# migrated/docker-compose.yml only: started from this folder, the migrated app
+# runs without cache and queue.
+#
+#   docker compose up --build            # both apps
+#   docker compose up --build php56-legacy
+#   docker compose up --build php83-target
+
+name: medcare
 
 services:
+  # Legacy PHP 5.6 app  -> http://localhost:8056  (DB: DB_NAME = medcare_legacy_07)
   php56-legacy:
     build:
-      context: .
+      context: ../training
       dockerfile: docker/Dockerfile.php56
     container_name: medcare_php56
+    # Resiliency for the legacy app is at container level only.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 80) ? 0 : 1);"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     ports:
       - "8056:80"
     environment:
@@ -18,13 +35,19 @@ services:
       DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
       DB_NAME: ${DB_NAME:?DB_NAME is not set in .env}
     volumes:
-      - .:/var/www/html
+      - ../training:/var/www/html
 
+  # Migrated PHP 8.3 app and API gateway (DB: DB_NAME_MIGRATED = medcare_php8_07)
+  #   frontend -> http://localhost:8083
+  #   API      -> http://localhost:8083/api/v1   (routes: migrated/routes/routes.php)
+  # Login needs JWT_SECRET (at least 32 bytes) and JWT_EXP (seconds) in the .env
+  # file next to this file.
   php83-target:
     build:
-      context: .
+      context: ../migrated
       dockerfile: docker/Dockerfile.php83
     container_name: medcare_php83
+    restart: unless-stopped
     ports:
       - "8083:80"
     environment:
@@ -32,7 +55,19 @@ services:
       DB_PORT: ${DB_PORT:?DB_PORT is not set in .env}
       DB_USER: ${DB_USER:?DB_USER is not set in .env}
       DB_PASS: ${DB_PASS:?DB_PASS is not set in .env}
-      # The PHP 8.3 app uses the migrated database
+      # config/config.php reads DB_NAME, so the migrated database is injected under that name
       DB_NAME: ${DB_NAME_MIGRATED:?DB_NAME_MIGRATED is not set in .env}
+      # Token signing (config/jwt.php). Not marked as required, so that the legacy
+      # app still starts without them; the migrated app rejects logins until set.
+      JWT_SECRET: ${JWT_SECRET:-}
+      JWT_EXP: ${JWT_EXP:-}
+      # Circuit breaker and database connection limits (config/CircuitBreaker.php).
+      # Optional in .env; the defaults are below.
+      DB_CONNECT_TIMEOUT: ${DB_CONNECT_TIMEOUT:-5}
+      DB_CONNECT_ATTEMPTS: ${DB_CONNECT_ATTEMPTS:-2}
+      CIRCUIT_BREAKER_ENABLED: ${CIRCUIT_BREAKER_ENABLED:-1}
+      CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-5}
+      CIRCUIT_BREAKER_FAILURE_WINDOW: ${CIRCUIT_BREAKER_FAILURE_WINDOW:-60}
+      CIRCUIT_BREAKER_RESET_TIMEOUT: ${CIRCUIT_BREAKER_RESET_TIMEOUT:-30}
     volumes:
-      - .:/var/www/html
+      - ../migrated:/var/www/html

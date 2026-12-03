@@ -1,7 +1,15 @@
 FROM php:8.3-apache
 
-# Target PHP 8.3 extensions (no ext-mysql, no ext-mcrypt)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Target PHP 8.3 extensions (composer.json: ext-pdo, ext-pdo_mysql, ext-json,
+# ext-mbstring, ext-openssl). json, mbstring and openssl are built into the
+# official image; no ext-mysql / ext-mcrypt.
 RUN docker-php-ext-install pdo pdo_mysql mysqli
+
+COPY --from=composer:2 /usr/bin/composer /usr/local/bin/composer
 
 # Serve from /var/www/html/public
 RUN sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf

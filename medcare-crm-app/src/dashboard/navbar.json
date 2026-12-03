@@ -1,0 +1,50 @@
+{
+  "sections": [
+    {
+      "id": "clinic",
+      "title": "Clinic",
+      "items": [
+        {
+          "id": "dashboard",
+          "label": "Dashboard",
+          "icon": "layout-dashboard",
+          "children": [
+            { "id": "overview", "label": "Overview", "path": "/" }
+          ]
+        },
+        {
+          "id": "patients",
+          "label": "Patients",
+          "icon": "users",
+          "children": [
+            { "id": "patient-list", "label": "Patient list", "path": "/patients.php" }
+          ]
+        },
+        {
+          "id": "appointments",
+          "label": "Appointments",
+          "icon": "calendar",
+          "children": [
+            { "id": "appointment-list", "label": "Schedule", "path": "/appointments.php" }
+          ]
+        },
+        {
+          "id": "billing",
+          "label": "Billing",
+          "icon": "receipt",
+          "children": [
+            { "id": "invoices", "label": "Invoices", "path": "/billing.php" }
+          ]
+        },
+        {
+          "id": "reports",
+          "label": "Reports",
+          "icon": "chart",
+          "children": [
+            { "id": "revenue", "label": "Revenue by doctor", "path": "/reports.php" }
+          ]
+        }
+      ]
+    }
+  ]
+}
